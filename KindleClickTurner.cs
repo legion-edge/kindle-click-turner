@@ -7,7 +7,7 @@ using System.Text;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
 static class Program {
     [STAThread]
     static int Main(string[] args) {
@@ -101,7 +101,7 @@ static class Program {
         readonly Timer timer, delayed;
         IntPtr target;
         Rectangle cachedBounds;
-        int lastProbe; bool recheck;
+        int lastProbe; bool recheck; IntPtr lastOtherWindow; bool waitingForKindle;
         public Controller() {
             callback = Mouse;
             var menu = new ContextMenuStrip();
@@ -122,11 +122,11 @@ static class Program {
         void Guide() {
             delayed.Stop(); Stop();
             string instruction = hotkey.Registered ? hotkey.Name+"で開始／停止。" : "トレイの「5秒後に開始」を選んでKindleに戻る。";
-            MessageBox.Show("新しいWindows版Kindleで本を開き、"+instruction+"\n読書画面の左半分を左クリック：次、右半分：前。\n画面上下の操作バーはそのままです。本棚では待機し、本を開くと自動で再開します。別のアプリに切り替えると停止します。\n通常表示・全画面表示で使えます。本文内を選択するときは停止してください。","Kindle クリック送り");
+            MessageBox.Show("新しいWindows版Kindleで本を開き、"+instruction+"\n読書画面の左半分を左クリック：次、右半分：前。\n画面上下の操作バーはそのままです。本棚では待機し、本を開くと自動で再開します。別のアプリに切り替えると一時待機し、Kindleに戻ると自動で再開します。\n通常表示・全画面表示で使えます。本文内を選択するときは停止してください。","Kindle クリック送り");
         }
         void Hint(string text) { tray.ShowBalloonTip(2500,"Kindle クリック送り",text,ToolTipIcon.Info); }
         void Stop() {
-            target=IntPtr.Zero;
+            target=IntPtr.Zero; lastOtherWindow=IntPtr.Zero; waitingForKindle=false;
             SuspendCapture();
             tray.Text="Kindle クリック送り（停止中）";
         }
@@ -155,6 +155,7 @@ static class Program {
             }
             if (GetForegroundWindow()!=h) return;
             target=h; cachedBounds=b; lastProbe=Environment.TickCount; recheck=false;
+            lastOtherWindow=IntPtr.Zero; waitingForKindle=false;
             BeginCapture();
         }
         void BeginCapture() {
@@ -167,9 +168,12 @@ static class Program {
             if (target==IntPtr.Zero) return;
             IntPtr h=GetForegroundWindow();
             if (h!=target) {
-                if (!LooksLikeKindle(h)) { Stop(); return; }
+                if (waitingForKindle && h==lastOtherWindow) return;
+                if (!LooksLikeKindle(h)) { WaitForKindle(h); return; }
                 SuspendCapture(); target=h; recheck=true;
             }
+            if (waitingForKindle) { waitingForKindle=false; lastOtherWindow=IntPtr.Zero; recheck=true; }
+            if (!IsWindow(target)) { Stop(); return; }
             Rectangle b=ClientBounds(target);
             if (IsIconic(target) || b.Width<260 || b.Height<260) { SuspendCapture(); return; }
             if (recheck || b!=cachedBounds || unchecked(Environment.TickCount-lastProbe)>(mouseHook==IntPtr.Zero?140:280)) {
@@ -179,6 +183,12 @@ static class Program {
                 if (reader) BeginCapture(); else SuspendCapture();
             }
             if (pending.Count!=0) Click(pending.Dequeue());
+        }
+        void WaitForKindle(IntPtr h) {
+            if (!IsWindow(target)) { Stop(); return; }
+            if (!waitingForKindle) SuspendCapture();
+            waitingForKindle=true; lastOtherWindow=h; recheck=true;
+            tray.Text="Kindle クリック送り（Kindleに戻るまで待機中）";
         }
         IntPtr Mouse(int code, IntPtr wm, IntPtr info) {
             int kind=wm.ToInt32();
@@ -217,7 +227,8 @@ static class Program {
         }
         void Click(Point pt) {
             IntPtr h=target;
-            if (h==IntPtr.Zero || GetForegroundWindow()!=h) { Stop(); return; }
+            if (h==IntPtr.Zero) return;
+            if (GetForegroundWindow()!=h) { WaitForKindle(GetForegroundWindow()); return; }
             if ((GetAsyncKeyState(0x10)&0x8000)!=0 || (GetAsyncKeyState(0x11)&0x8000)!=0 || (GetAsyncKeyState(0x12)&0x8000)!=0 ||
                 (GetAsyncKeyState(0x5B)&0x8000)!=0 || (GetAsyncKeyState(0x5C)&0x8000)!=0) return;
             var b=ClientBounds(h);
@@ -275,6 +286,7 @@ static class Program {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out RECT r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref POINT p);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll",SetLastError=true)] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
